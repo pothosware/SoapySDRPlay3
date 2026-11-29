@@ -152,6 +152,10 @@ public:
 
     void setGainMode(const int direction, const size_t channel, const bool automatic);
 
+    // Applies the AGC state without taking _general_state_mutex. Callers that
+    // already hold that lock (writeSetting) must use this, not setGainMode().
+    void applyGainMode(const bool automatic);
+
     bool getGainMode(const int direction, const size_t channel) const;
 
     void setGain(const int direction, const size_t channel, const std::string &name, const double value);
