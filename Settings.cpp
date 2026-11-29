@@ -539,8 +539,8 @@ std::vector<std::string> SoapySDRPlay::listGains(const int direction, const size
     //the functions below have a "name" parameter
     std::vector<std::string> results;
 
+    results.push_back("LNA");
     results.push_back("IFGR");
-    results.push_back("RFGR");
 
     return results;
 }
@@ -550,10 +550,11 @@ bool SoapySDRPlay::hasGainMode(const int direction, const size_t channel) const
     return true;
 }
 
-void SoapySDRPlay::setGainMode(const int direction, const size_t channel, const bool automatic)
+void SoapySDRPlay::applyGainMode(const bool automatic)
 {
-    std::lock_guard <std::mutex> lock(_general_state_mutex);
-
+    // Caller must hold _general_state_mutex. Kept separate from setGainMode()
+    // because writeSetting() already takes the lock, and a non-recursive mutex
+    // makes re-entering setGainMode() deadlock.
     sdrplay_api_AgcControlT agc_control = automatic ? sdrplay_api_AGC_CTRL_EN : sdrplay_api_AGC_DISABLE;
     if (chParams->ctrlParams.agc.enable != agc_control)
     {
@@ -563,6 +564,13 @@ void SoapySDRPlay::setGainMode(const int direction, const size_t channel, const 
             sdrplay_api_Update(device.dev, device.tuner, sdrplay_api_Update_Ctrl_Agc, sdrplay_api_Update_Ext1_None);
         }
     }
+}
+
+void SoapySDRPlay::setGainMode(const int direction, const size_t channel, const bool automatic)
+{
+    std::lock_guard <std::mutex> lock(_general_state_mutex);
+
+    applyGainMode(automatic);
 }
 
 bool SoapySDRPlay::getGainMode(const int direction, const size_t channel) const
@@ -594,8 +602,12 @@ void SoapySDRPlay::setGain(const int direction, const size_t channel, const std:
          SoapySDR_log(SOAPY_SDR_WARNING, "Not updating IFGR gain because AGC is enabled");
       }
    }
-   else if (name == "RFGR")
+   else if ((name == "LNA") || (name == "RFGR"))
    {
+      // "RFGR" is the historical name this module gave the LNA state and is
+      // kept as an alias so existing callers (SDR++ configs, scripts) keep
+      // working. It is NOT a gain-reduction stage on any RSP; the LNA state
+      // is an index whose valid range is per-model, see getGainRange().
       if (chParams->tunerParams.gain.LNAstate != (int)value) {
           chParams->tunerParams.gain.LNAstate = (int)value;
           doUpdate = true;
@@ -632,7 +644,7 @@ double SoapySDRPlay::getGain(const int direction, const size_t channel, const st
    {
        return chParams->tunerParams.gain.gRdB;
    }
-   else if (name == "RFGR")
+   else if ((name == "LNA") || (name == "RFGR"))
    {
       return chParams->tunerParams.gain.LNAstate;
    }
@@ -646,31 +658,31 @@ SoapySDR::Range SoapySDRPlay::getGainRange(const int direction, const size_t cha
    {
       return SoapySDR::Range(20, 59);
    }
-   else if ((name == "RFGR") && (device.hwVer == SDRPLAY_RSP1_ID))
+   else if (((name == "LNA") || (name == "RFGR")) && (device.hwVer == SDRPLAY_RSP1_ID))
    {
       return SoapySDR::Range(0, 3);
    }
-   else if ((name == "RFGR") && (device.hwVer == SDRPLAY_RSP2_ID))
+   else if (((name == "LNA") || (name == "RFGR")) && (device.hwVer == SDRPLAY_RSP2_ID))
    {
       return SoapySDR::Range(0, 8);
    }
-   else if ((name == "RFGR") && (device.hwVer == SDRPLAY_RSPduo_ID))
+   else if (((name == "LNA") || (name == "RFGR")) && (device.hwVer == SDRPLAY_RSPduo_ID))
    {
       return SoapySDR::Range(0, 9);
    }
-   else if ((name == "RFGR") && (device.hwVer == SDRPLAY_RSP1A_ID))
+   else if (((name == "LNA") || (name == "RFGR")) && (device.hwVer == SDRPLAY_RSP1A_ID))
    {
       return SoapySDR::Range(0, 9);
    }
-   else if ((name == "RFGR") && (device.hwVer == SDRPLAY_RSP1B_ID))
+   else if (((name == "LNA") || (name == "RFGR")) && (device.hwVer == SDRPLAY_RSP1B_ID))
    {
       return SoapySDR::Range(0, 9);
    }
-   else if ((name == "RFGR") && (device.hwVer == SDRPLAY_RSPdx_ID))
+   else if (((name == "LNA") || (name == "RFGR")) && (device.hwVer == SDRPLAY_RSPdx_ID))
    {
       return SoapySDR::Range(0, 27);
    }
-   else if ((name == "RFGR") && (device.hwVer == SDRPLAY_RSPdxR2_ID))
+   else if (((name == "LNA") || (name == "RFGR")) && (device.hwVer == SDRPLAY_RSPdxR2_ID))
    {
       return SoapySDR::Range(0, 27);
    }
@@ -1462,6 +1474,18 @@ SoapySDR::ArgInfoList SoapySDRPlay::getSettingInfo(void) const
     SetPointArg.range = SoapySDR::Range(-60, 0);
     setArgs.push_back(SetPointArg);
 
+    // AGC enable/disable as a setting. Without this the only way to turn AGC
+    // off is setGainMode(), which a settings-driven tool never calls, so IFGR
+    // appears stuck: setGain("IFGR") is refused with "AGC is enabled" and the
+    // value reads back at whatever the AGC left it.
+    SoapySDR::ArgInfo AgcEnableArg;
+    AgcEnableArg.key = "agc_enable";
+    AgcEnableArg.value = "false";
+    AgcEnableArg.name = "AGC Enable";
+    AgcEnableArg.description = "Automatic gain control (disable to set IFGR manually)";
+    AgcEnableArg.type = SoapySDR::ArgInfo::BOOL;
+    setArgs.push_back(AgcEnableArg);
+
     if (device.hwVer == SDRPLAY_RSP2_ID) // RSP2/RSP2pro
     {
        SoapySDR::ArgInfo ExtRefArg;
@@ -1696,6 +1720,13 @@ void SoapySDRPlay::writeSetting(const std::string &key, const std::string &value
          }
       }
    }
+   else if (key == "agc_enable")
+   {
+      // Goes through applyGainMode() rather than setGainMode(): this function
+      // already holds _general_state_mutex, so calling the locking wrapper
+      // deadlocked every writeSetting("agc_enable").
+      applyGainMode(value == "true");
+   }
    else if (key == "biasT_ctrl")
    {
       unsigned char biasTen;
@@ -1882,6 +1913,11 @@ std::string SoapySDRPlay::readSetting(const std::string &key) const
     else if (key == "agc_setpoint")
     {
        return std::to_string(chParams->ctrlParams.agc.setPoint_dBfs);
+    }
+    else if (key == "agc_enable")
+    {
+       if (chParams->ctrlParams.agc.enable == sdrplay_api_AGC_DISABLE) return "false";
+       else                                                            return "true";
     }
     else if (key == "extref_ctrl")
     {
