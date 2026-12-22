@@ -690,17 +690,15 @@ int SoapySDRPlay::acquireReadBuffer(SoapySDR::Stream *stream,
     }
 
     // nothing may be handed out until that drop has happened, or it would be
-    // samples from before whatever the reset was for
-    if (sdrplay_stream->drainPending)
-    {
-        return SOAPY_SDR_TIMEOUT;
-    }
-
+    // samples from before whatever the reset was for. Wait for it like for any
+    // other buffer: returning at once would make a caller that retries on
+    // SOAPY_SDR_TIMEOUT spin until the next callback.
+    //
     // wait for a buffer to become available on every channel
-    if (sdrplay_stream->readyCount() == 0)
+    if (sdrplay_stream->drainPending || sdrplay_stream->readyCount() == 0)
     {
         sdrplay_stream->cond.wait_for(lock, std::chrono::microseconds(timeoutUs));
-        if (sdrplay_stream->readyCount() == 0)
+        if (sdrplay_stream->drainPending || sdrplay_stream->readyCount() == 0)
         {
            return SOAPY_SDR_TIMEOUT;
         }
